@@ -126,17 +126,17 @@ openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 \
     -out "$temporary/other-private.pem" 2>/dev/null
 chmod 600 "$temporary/other-private.pem"
 chmod 600 "$temporary/aes-key"
-USER=fixture "$temporary/pair_host" --enrol --key "$temporary/host-private.pem" \
+USER=fixture "$temporary/pair_host" --register-host-key --key "$temporary/host-private.pem" \
     --aes-key "$temporary/aes-key"
-enrolment_uf2="$temporary/fixture/RP2350/pico_hid_cfg.uf2"
-check 'pair_host enrolment writes the pairing sector' test \
-    "$(uf2_word "$enrolment_uf2" 12)" = "$((0x103fc000))"
-check 'pair_host enrolment emits one UF2 block' test "$(stat -c %s "$enrolment_uf2")" = 512
-USER=fixture "$temporary/pair_host" --clear-enrolment
+registration_uf2="$temporary/fixture/RP2350/pico_hid_cfg.uf2"
+check 'pair_host registration writes the pairing sector' test \
+    "$(uf2_word "$registration_uf2" 12)" = "$((0x103fc000))"
+check 'pair_host registration emits one UF2 block' test "$(stat -c %s "$registration_uf2")" = 512
+USER=fixture "$temporary/pair_host" --clear-host-key
 pairing_is_clear() {
     dd if="$1" bs=1 skip=32 count=256 status=none | cmp - <(head -c 256 /dev/zero)
 }
-check 'pair_host can clear the pairing record' pairing_is_clear "$enrolment_uf2"
+check 'pair_host can clear the registered host key' pairing_is_clear "$registration_uf2"
 "$temporary/pairing-harness" "$temporary/host-public.raw" "$temporary/empty" dump \
     >"$temporary/challenge.bin"
 dd if=/dev/zero of="$temporary/response.bin" bs=64 count=1 status=none
@@ -156,7 +156,7 @@ sign_challenge() {
 
 sign_challenge "$temporary/challenge.bin" "$temporary/host-private.pem" \
     "$temporary/response.bin"
-check 'enrolled key authorises firmware gate' "$temporary/pairing-harness" \
+check 'registered key authenticates and authorises the host' "$temporary/pairing-harness" \
     "$temporary/host-public.raw" "$temporary/response.bin" verify
 sign_challenge "$temporary/challenge.bin" "$temporary/other-private.pem" \
     "$temporary/response.bin"
@@ -235,7 +235,7 @@ for verdict in accepted rejected stale; do
     if [[ "$verdict" == stale ]]; then
         check 'stale receipt produces no verdict' test "$(wc -l <"$temporary/journal")" = 1
     else
-        check "journal reports $verdict" grep -Fxq "Board reports pairing proof $verdict" "$temporary/journal"
+        check "journal reports $verdict" grep -Fxq "Board reports host authentication $verdict" "$temporary/journal"
     fi
 done
 

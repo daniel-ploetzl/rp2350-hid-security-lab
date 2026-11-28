@@ -1,19 +1,25 @@
 # Build and hardware guide
 
-## Pairing and input
+## Authentication and input
 
-The board exposes a small FAT volume named `HIDPAIR`. It carries a fresh challenge, the host response and the pairing status. `pair_host` signs each challenge with the enrolled host private key. The firmware releases keyboard and mouse output only after it accepts the signature.
+The board exposes a small FAT volume named `HIDPAIR`. It carries a fresh challenge, the host response and the authentication status. `pair_host` signs each challenge with the private key corresponding to the public key registered on the device.
 
-The configured input sequence is encrypted in internal flash. Once sent, its keyboard reports are visible to the connected host and to any USB capture device. Pairing authorises the host session. It does not make the resulting keystrokes private.
+**Registration** stores the host public key in encrypted device flash. It is performed in BOOTSEL mode with `pair_host --register-host-key` and the matching profile AES key. This is a physical provisioning operation. It does not authenticate the host or authorise HID output.
+
+**Authentication** happens in application mode. The host signs a fresh challenge containing the board identity and a random value. The firmware verifies that signature against the registered public key. This proves possession of the matching private key, not the identity or integrity of the host computer.
+
+**Authorisation** is the firmware decision made after successful authentication. It allows HID output for the current USB connection. Disconnecting clears authorisation. A new connection needs a new signature.
+
+The configured input sequence is encrypted in internal flash. Once sent, its keyboard reports are visible to the connected host and to any USB capture device. Authorisation gates those reports. It does not make the resulting keystrokes private.
 
 ## Build profiles
 
 | Profile | Firmware protection | Use |
 | --- | --- | --- |
-| Development | Unsigned and unencrypted. A disposable AES key is embedded in the firmware. No production OTP policy is applied. | Pairing and configuration tests on an unprovisioned board. Physical extraction resistance is not established. |
+| Development | Unsigned and unencrypted. A disposable AES key is embedded in the firmware. No production OTP policy is applied. | Host authentication and configuration tests on an unprovisioned board. Physical extraction resistance is not established. |
 | Production | Firmware is signed and encrypted. Its matching key shares and security policy are described in `hid_lab.otp.json`. The board must be separately provisioned with matching OTP values. | Test on a board provisioned for that production key set. OTP changes can be irreversible. |
 
-The physical access threat model does not assume an attacker has a UF2 file. `HIDPAIR` exposes only the pairing files, not the embedded development key. The development profile has no hardware protected key boundary, so its encrypted records must not be treated as confidential against physical inspection. A successful build does not program OTP.
+The physical access threat model does not assume an attacker has a UF2 file. `HIDPAIR` exposes only the challenge, response and status files, not the embedded development key. The development profile has no hardware protected key boundary, so its encrypted records must not be treated as confidential against physical inspection. A successful build does not program OTP.
 
 ## Build and install
 
@@ -102,11 +108,11 @@ mountpoint -q "/media/$USER/RP2350" && cp build-dev/hid_lab.uf2 "/media/$USER/RP
 
 For production, use `build-secure/hid_lab.uf2` in that copy command. Production firmware requires a board provisioned with its matching keys before it can start.
 
-## Pairing and input setup
+## Host key registration, authentication and input setup
 
-Use the matching AES key for the firmware profile. Generate or reuse the host private key. After the firmware restarts, unplug the board, hold BOOTSEL while reconnecting it and wait for `RP2350` to mount again. Enrol its public key with `pair_host`:
+Use the matching AES key for the firmware profile. Generate or reuse the canonical host private key at `$HOME/rp2350-hid-security-lab/host-private.pem`. After the firmware restarts, unplug the board, hold BOOTSEL while reconnecting it and wait for `RP2350` to mount again. Register the corresponding public key with `pair_host`:
 
-Create a host key pair once for a new host. Reuse the existing pair when one has already been enrolled.
+Create one host key pair for a new device setup. Reuse the same private key whenever the device requests authentication. Do not create a replacement unless you will register its public key on the device.
 
 ```bash
 umask 077
@@ -119,32 +125,34 @@ openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -out "$host_
 ```
 
 ```bash
-mountpoint -q "/media/$USER/RP2350" && ./pair_host --enrol \
+mountpoint -q "/media/$USER/RP2350" && ./pair_host --register-host-key \
   --key "$HOME/rp2350-hid-security-lab/host-private.pem" \
   --aes-key "$HOME/rp2350-hid-security-lab/dev-aes.bin"
 ```
 
-For production, replace the AES key path with `"$HOME/rp2350-hid-security-lab/secure-device/device-aes.bin"`. `pair_host` derives and encrypts the public key, writes `pico_hid_cfg.uf2` and the board restarts. Keep the matching host private key on Linux. After restart, prove possession through the mounted `HIDPAIR` volume:
+For production, replace the AES key path with `"$HOME/rp2350-hid-security-lab/secure-device/device-aes.bin"`. `pair_host` derives the public key from the private key, encrypts the registration record, writes `pico_hid_cfg.uf2` and the board restarts. Keep the canonical private key on Linux. After restart, authenticate through the mounted `HIDPAIR` volume:
 
 ```bash
 ./pair_host --key "$HOME/rp2350-hid-security-lab/host-private.pem" --mount "/media/$USER/HIDPAIR"
 ```
 
-To configure the three input strings and schedule together, enter BOOTSEL and pass `--sequence` after the schedule arguments. The utility prompts for line 1, line 2 and the final action without terminal echo. Line 1 and action are required. Line 2 may be empty. Each is limited to 64 characters supported by the German QWERTZ key map. Both records are written in one UF2 file, followed by one restart. This step is separate from host enrolment.
+To remove the registered public key, enter BOOTSEL and run `./pair_host --clear-host-key`. This clears host registration. The device then cannot authenticate a host or authorise HID until a public key is registered again.
+
+To configure the three input strings and schedule together, enter BOOTSEL and pass `--sequence` after the schedule arguments. The utility prompts for line 1, line 2 and the final action without terminal echo. Line 1 and action are required. Line 2 may be empty. Each is limited to 64 characters supported by the German QWERTZ key map. Both records are written in one UF2 file, followed by one restart. This step is separate from host registration.
 
 ```bash
 mountpoint -q "/media/$USER/RP2350" && ./write_config 14 3d --sequence \
   "$HOME/rp2350-hid-security-lab/dev-aes.bin"
 ```
 
-For production, use `"$HOME/rp2350-hid-security-lab/secure-device/device-aes.bin"`. Use `./write_config --sequence <aes-key-file>` to write only the input sequence or `./write_config <hours> [period]` to write only the schedule. After successful pairing, the firmware types line 1 and line 2, waits 15 seconds, then types the final action. The default idle interval is seven days.
+For production, use `"$HOME/rp2350-hid-security-lab/secure-device/device-aes.bin"`. Use `./write_config --sequence <aes-key-file>` to write only the input sequence or `./write_config <hours> [period]` to write only the schedule. After successful authentication, the firmware runs the input sequence. It types line 1 and line 2, waits 15 seconds, then types the final action. The default active window is 24 hours and the default idle interval is seven days.
 
 ## Verification
 
-Run the host and firmware pairing tests from the repository root:
+Run the host and firmware authentication tests from the repository root:
 
 ```bash
 bash tests/run_tests.sh
 ```
 
-The suite tests signature acceptance and rejection, reconnect challenges, pairing status, key handling, OTP policy output and firmware UF2 boundaries. GitHub Actions runs it before the two firmware builds.
+The suite tests signature acceptance and rejection, reconnect challenges, authentication status, key handling, OTP policy output and firmware UF2 boundaries. GitHub Actions runs it before the two firmware builds.

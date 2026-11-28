@@ -47,9 +47,9 @@ typedef struct __attribute__((packed)) {
     uint32_t family;
     uint8_t data[UF2_DATA_BYTES];
     uint32_t magic_end;
-} enrolment_uf2_t;
+} host_registration_uf2_t;
 
-_Static_assert(sizeof(enrolment_uf2_t) == 512u, "UF2 block size changed");
+_Static_assert(sizeof(host_registration_uf2_t) == 512u, "UF2 block size changed");
 
 static const char s_challenge_name[] = "CHALLENG.BIN";
 static const char s_response_name[] = "RESPONSE.BIN";
@@ -236,8 +236,9 @@ static bool read_device_key(const char *path, uint8_t key[32])
     return valid;
 }
 
-static bool make_pairing_record(EVP_PKEY *host_key, const uint8_t aes_key[32],
-                                secure_record_t *record)
+static bool make_host_registration_record(EVP_PKEY *host_key,
+                                          const uint8_t aes_key[32],
+                                          secure_record_t *record)
 {
     pairing_config_t plain = {0};
     BIGNUM *x = NULL;
@@ -286,7 +287,8 @@ static bool make_pairing_record(EVP_PKEY *host_key, const uint8_t aes_key[32],
     return valid;
 }
 
-static bool write_enrolment_uf2(const char *mount_path, const secure_record_t *record)
+static bool write_host_registration_uf2(const char *mount_path,
+                                        const secure_record_t *record)
 {
     const char *user = getenv("USER");
     char default_mount[MOUNT_LINE_BYTES];
@@ -303,7 +305,7 @@ static bool write_enrolment_uf2(const char *mount_path, const secure_record_t *r
     int path_length = snprintf(path, sizeof path, "%s/pico_hid_cfg.uf2", mount_path);
     if (path_length < 0 || (size_t)path_length >= sizeof path)
         return false;
-    enrolment_uf2_t block = {0};
+    host_registration_uf2_t block = {0};
     block.magic0 = UF2_MAGIC0;
     block.magic1 = UF2_MAGIC1;
     block.flags = UF2_FAMILY_FLAG;
@@ -327,8 +329,8 @@ static bool write_enrolment_uf2(const char *mount_path, const secure_record_t *r
     return written && closed;
 }
 
-static int enrol_host(const char *private_path, const char *aes_path,
-                      const char *mount_path, bool clear_record)
+static int register_host_key(const char *private_path, const char *aes_path,
+                             const char *mount_path, bool clear_record)
 {
     EVP_PKEY *host_key = NULL;
     uint8_t aes_key[32] = {0};
@@ -338,18 +340,18 @@ static int enrol_host(const char *private_path, const char *aes_path,
     {
         host_key = load_private_key(private_path);
         valid = host_key != NULL && read_device_key(aes_path, aes_key) &&
-                make_pairing_record(host_key, aes_key, &record);
+                make_host_registration_record(host_key, aes_key, &record);
     }
-    valid = valid && write_enrolment_uf2(mount_path, &record);
+    valid = valid && write_host_registration_uf2(mount_path, &record);
     EVP_PKEY_free(host_key);
     clear_bytes(aes_key, sizeof aes_key);
     clear_bytes(&record, sizeof record);
     if (!valid)
     {
-        fprintf(stderr, "Pairing enrolment failed. Check the key files and BOOTSEL mount.\n");
+        fprintf(stderr, "Host key registration failed. Check the key files and BOOTSEL mount.\n");
         return EXIT_FAILURE;
     }
-    puts(clear_record ? "Pairing enrolment cleared" : "Pairing key written to BOOTSEL");
+    puts(clear_record ? "Registered host key cleared" : "Host key registration written to BOOTSEL");
     return EXIT_SUCCESS;
 }
 
@@ -375,9 +377,9 @@ static void log_verdict(int directory_fd, const uint8_t *nonce, const uint8_t *s
                 memcmp(report.response, signature, sizeof report.response) == 0)
             {
                 if (report.verdict == PROOF_ACCEPTED && report.state == 2u)
-                    puts("Board reports pairing proof accepted");
+                    puts("Board reports host authentication accepted");
                 else if (report.verdict == PROOF_REJECTED && report.state == 1u)
-                    puts("Board reports pairing proof rejected");
+                    puts("Board reports host authentication rejected");
                 break;
             }
             nanosleep(&interval, NULL);
@@ -441,17 +443,17 @@ static bool find_mount(const char *requested, EVP_PKEY *key)
 static int usage(const char *program)
 {
     fprintf(stderr, "Usage: %s --key PRIVATE_KEY [--mount HIDPAIR_PATH]\n", program);
-    fprintf(stderr, "       %s --enrol --key PRIVATE_KEY --aes-key AES_KEY [--boot-mount RP2350_PATH]\n", program);
-    fprintf(stderr, "       %s --clear-enrolment [--boot-mount RP2350_PATH]\n", program);
+    fprintf(stderr, "       %s --register-host-key --key PRIVATE_KEY --aes-key AES_KEY [--boot-mount RP2350_PATH]\n", program);
+    fprintf(stderr, "       %s --clear-host-key [--boot-mount RP2350_PATH]\n", program);
     return 2;
 }
 
 int main(int argc, char **argv)
 {
-    if (argc > 1 && (strcmp(argv[1], "--enrol") == 0 ||
-                     strcmp(argv[1], "--clear-enrolment") == 0))
+    if (argc > 1 && (strcmp(argv[1], "--register-host-key") == 0 ||
+                     strcmp(argv[1], "--clear-host-key") == 0))
     {
-        bool clear_record = strcmp(argv[1], "--clear-enrolment") == 0;
+        bool clear_record = strcmp(argv[1], "--clear-host-key") == 0;
         const char *key_path = NULL;
         const char *aes_path = NULL;
         const char *boot_mount = NULL;
@@ -469,7 +471,7 @@ int main(int argc, char **argv)
         if ((!clear_record && (key_path == NULL || aes_path == NULL)) ||
             (clear_record && (key_path != NULL || aes_path != NULL)))
             return usage(argv[0]);
-        return enrol_host(key_path, aes_path, boot_mount, clear_record);
+        return register_host_key(key_path, aes_path, boot_mount, clear_record);
     }
     const char *key_path = NULL;
     const char *mount_path = NULL;
@@ -487,12 +489,12 @@ int main(int argc, char **argv)
     EVP_PKEY *key = load_private_key(key_path);
     if (key == NULL)
     {
-        fprintf(stderr, "Pairing failed: host key must be a protected P-256 private key\n");
+        fprintf(stderr, "Host authentication failed: key must be a protected P-256 private key\n");
         return EXIT_FAILURE;
     }
     bool submitted = find_mount(mount_path, key);
     EVP_PKEY_free(key);
     if (submitted)
-        puts("Submitted pairing proof through the mounted USB volume");
+        puts("Submitted host authentication proof through the mounted USB volume");
     return submitted || mount_path == NULL ? EXIT_SUCCESS : EXIT_FAILURE;
 }
